@@ -1374,3 +1374,38 @@ func TestReorgPartitionData(t *testing.T) {
 	tk.MustQuery(`select * from t`).Sort().Check(testkit.Rows("0 Zero value! 0 2022-02-30 00:00:00"))
 	tk.MustExec(`admin check table t`)
 }
+
+func TestDDLBlockedReorganizePartition(t *testing.T) {
+	store, dom := testkit.CreateMockStoreAndDomain(t)
+
+	tk := testkit.NewTestKit(t, store)
+	tk.MustExec("USE test")
+	tk.MustExec(`
+	CREATE TABLE t (
+		a INT KEY,
+		b CHAR(3),
+		c INT,
+	)
+	PARTITION BY RANGE(a) (
+		PARTITION p0 VALUES LESS THAN (5),
+		PARTITION pMax VALUES LESS THAN (MAXVALUE)
+	);
+	`)
+
+	hook := &callback.TestDDLCallback{Do: dom}
+	first := true
+	hook.OnJobRunBeforeExported = func(job *model.Job) {
+		if job.SchemaState != model.StateWriteOnly {
+			return
+		}
+		if !first {
+			return
+		}
+		first = false
+		tk2 := testkit.NewTestKit(t, store)
+		tk2.MustExec("USE test")
+		tk2.MustExec("ALTER TABLE t MODIFY COLUMN c BIGINT")
+	}
+	dom.DDL().SetHook(hook)
+	tk.MustExec("ALTER TABLE t REORGANIZE PARTITION p0 INTO (PARTITION p0 VALUES LESS THAN(3), PARTITION p1 VALUES LESS THAN (5)")
+}
